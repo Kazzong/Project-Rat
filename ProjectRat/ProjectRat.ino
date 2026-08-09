@@ -70,6 +70,11 @@ void remapImuAxes(int16_t& accelX, int16_t& accelY, int16_t& accelZ,
   gyroX = sensorGyroY;
   gyroY = -sensorGyroX;
 #endif
+
+#if IMU_FLIP_LOGICAL_Y
+  accelY = -accelY;
+  gyroY = -gyroY;
+#endif
 }
 
 void setup() {

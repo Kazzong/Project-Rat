@@ -13,9 +13,9 @@
 #define IMU_I2C_ADDR        0x6B
 #define IMU_WHO_AM_I        0x0F
 
-// The IMU is now physically aligned with the logical mouse frame, so no
-// coordinate remap is required.
+// The breakout will be physically oriented to match the logical mouse frame.
 #define IMU_ROTATED_CW_90   0
+#define IMU_FLIP_LOGICAL_Y  0
 
 /*
  * ---------------------------------------------------------
