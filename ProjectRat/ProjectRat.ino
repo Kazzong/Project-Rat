@@ -18,7 +18,22 @@ bool imuMlValid = false;
 bool imuQvarContact = false;
 bool imuQvarValid = false;
 bool debouncedGateHeld = false;  // debounced MOTION_GATE_PIN state, maintained in readSensors()
-FusedMotion fusedMotion = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, false};
+FusedMotion fusedMotion = {
+    0.0f, // dx
+    0.0f, // dy
+
+    0.0f, // velocityDx
+    0.0f, // velocityDy
+
+    0.0f, // orientationDx
+    0.0f, // orientationDy
+
+    0.0f, // height
+    0.0f, // surfaceTilt
+    0.0f, // vibrationStrength
+
+    false // atRest
+};
 
 #if SD_LOG_ENABLE
 bool sdCardAvailable = false;
@@ -56,26 +71,6 @@ bool initSdCard();
 bool initDriftSummaryLog();
 void logDriftSummary(int runNumber, const DriftResult& r);
 #endif
-
-void remapImuAxes(int16_t& accelX, int16_t& accelY, int16_t& accelZ,
-                  int16_t& gyroX, int16_t& gyroY, int16_t& gyroZ) {
-#if IMU_ROTATED_CW_90
-  int16_t sensorAccelX = accelX;
-  int16_t sensorAccelY = accelY;
-  int16_t sensorGyroX = gyroX;
-  int16_t sensorGyroY = gyroY;
-
-  accelX = sensorAccelY;
-  accelY = -sensorAccelX;
-  gyroX = sensorGyroY;
-  gyroY = -sensorGyroX;
-#endif
-
-#if IMU_FLIP_LOGICAL_Y
-  accelY = -accelY;
-  gyroY = -gyroY;
-#endif
-}
 
 void setup() {
   Serial.begin(115200);
@@ -126,8 +121,6 @@ void calibrateGyroBiasAtBoot() {
       continue;
     }
 
-    remapImuAxes(rawAx, rawAy, rawAz, rawGx, rawGy, rawGz);
-
     sumGx += (float)rawGx * LSM6DSV16X::GYRO_SENSITIVITY_DPS_PER_LSB;
     sumGy += (float)rawGy * LSM6DSV16X::GYRO_SENSITIVITY_DPS_PER_LSB;
     sumGz += (float)rawGz * LSM6DSV16X::GYRO_SENSITIVITY_DPS_PER_LSB;
@@ -151,6 +144,7 @@ void calibrateGyroBiasAtBoot() {
 
 void setupHardware() {
   bool imuOk = lsm6dsv16x.begin(Wire, IMU_I2C_ADDR);
+
   if (!imuOk) {
     Serial.println(F("IMU initialization failed."));
   } else {
@@ -160,7 +154,6 @@ void setupHardware() {
 
     bool qvarOk = lsm6dsv16x.configureQvar();
     bool mlOk = lsm6dsv16x.configureMl();
-
 
     if (!qvarOk) {
       Serial.println(F("IMU Qvar configuration unavailable."));
@@ -189,11 +182,15 @@ void setupHardware() {
   }
 #endif
 
-  Buttons::begin();         // --- BUTTON SUBSYSTEM ---
+  Buttons::begin();
 
-  pinMode(MOTION_GATE_PIN, INPUT_PULLUP);  // --- MOTION GATE (acoustic stand-in) ---
+  pinMode(MOTION_GATE_PIN, INPUT_PULLUP);
 
   readSensors();
+
+  // now orientation has really been updated
+  captureOrientationReference();
+
   reportStatus();
 }
 
@@ -204,10 +201,6 @@ void readSensors() {
   // readAllPhysical()).
   int16_t rawAx = 0, rawAy = 0, rawAz = 0, rawGx = 0, rawGy = 0, rawGz = 0;
   bool imuOk = lsm6dsv16x.readAll(rawAx, rawAy, rawAz, rawGx, rawGy, rawGz);
-
-  if (imuOk) {
-    remapImuAxes(rawAx, rawAy, rawAz, rawGx, rawGy, rawGz);
-  }
 
   if (!imuOk) {
     Serial.println(F("IMU read failed."));
@@ -318,11 +311,10 @@ void readSensors() {
 
     // Still is a valid gated operating state: smooth or slow lateral motion
     // can fall below the FSM's entry threshold for a cycle. Only Idle and
-    // Settling suppress fusion; the fusion deadzone and ZVU handle genuine
-    // rest without turning it into a hard movement lock.
-    bool allowMotion = motionGateReady &&
-               (motionState == MotionState::Active ||
-              motionState == MotionState::Still);
+    // The acoustic stand-in is the motion permission source. Do not let the
+    // IMU FSM's transient Settling state hard-lock cursor output; the fusion
+    // deadzone and ZVU handle genuine rest while the gate is permitted.
+    bool allowMotion = motionGateReady && (motionState != MotionState::Idle);
 
     if (allowMotion && imuOk) {
       fuseSensorData(rawAx, rawAy, rawGx, rawGy, dtSeconds, fusedMotion);
@@ -407,7 +399,15 @@ void reportStatus() {
   Serial.print(fusedMotion.dx, 4);
   Serial.print(F(" / "));
   Serial.print(fusedMotion.dy, 4);
+  Serial.print(F(", vel dx/dy: "));
+  Serial.print(fusedMotion.velocityDx, 4);
+  Serial.print(F(" / "));
+  Serial.print(fusedMotion.velocityDy, 4);
 
+  Serial.print(F(", orient dx/dy: "));
+  Serial.print(fusedMotion.orientationDx, 4);
+  Serial.print(F(" / "));
+  Serial.print(fusedMotion.orientationDy, 4);
   {
     float dbgResAx, dbgResAy;
     int dbgStillCount;

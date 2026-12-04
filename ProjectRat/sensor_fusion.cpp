@@ -9,11 +9,19 @@
 static float rollRad = 0.0f;
 static float pitchRad = 0.0f;
 
-// --- Translational velocity state, m/s. Only advanced while the
-// acoustic gate permits motion (fuseSensorData() is only called under
-// that condition, by readSensors() in ProjectRat.ino); reset to zero
-// on the gate's held->released transition via resetFusionState() —
-// this is the Zero-Velocity-Update (ZVU) concept from ST DT0106.
+// ------------------------------------------------------------------
+// Orientation assist reference frame
+//
+// Neutral orientation used for relative tilt cursor assist.
+// ------------------------------------------------------------------
+
+static float referenceRollRad = 0.0f;
+static float referencePitchRad = 0.0f;
+
+static const float ORIENTATION_GAIN_X = 15.0f;
+static const float ORIENTATION_GAIN_Y = 15.0f;
+
+// --- Translational velocity state, m/s.mot
 static float velX = 0.0f;
 static float velY = 0.0f;
 
@@ -65,7 +73,7 @@ static const float OUTPUT_SCALE = 4000.0f;
 // subtraction) accel bias measured in the 50-run stationary drift
 // dataset (~0.018g on X) -- it has not been directly measured against
 // the actual post-subtraction residual in this pipeline. TUNE ON BENCH.
-static const float RESIDUAL_ACCEL_DEADZONE = 0.008f;
+static const float RESIDUAL_ACCEL_DEADZONE = 0.004f;
 
 // In-motion Zero-Velocity-Update (ZVU) thresholds, per ST DT0106's
 // criterion: "when the modulus of acceleration is 1g [i.e. residual
@@ -75,7 +83,7 @@ static const float RESIDUAL_ACCEL_DEADZONE = 0.008f;
 // held->released reset. This is what actually stops bias-driven
 // drift/erratic shifts during real sustained holds, since it doesn't
 // wait for the gate to release. TUNE ON BENCH.
-static const float STILLNESS_GYRO_THRESHOLD_DPS = 5.0f;
+static const float STILLNESS_GYRO_THRESHOLD_DPS = 2.5f;
 static const int STILLNESS_HOLD_SAMPLES = 10;  // consecutive still cycles required (~200ms at 20ms/cycle)
 static int stillnessCounter = 0;
 
@@ -94,6 +102,7 @@ static const float RESIDUAL_FILTER_ALPHA = 0.35f;
 // here.
 static const float ROLL_GYRO_SIGN = 1.0f;
 static const float PITCH_GYRO_SIGN = 1.0f;
+static const float AXIS_Y_HID_SIGN = -1.0f;
 
 // Gyro bias, dps, measured once at boot via calibrateGyroBias() in
 // ProjectRat.ino (setupHardware()) and subtracted everywhere raw gyro
@@ -140,10 +149,10 @@ static MotionState g_motionState = MotionState::Idle;
 
 void updateMotionState(bool gateHeld, float residualAxG, float residualAyG,
                       float gyroMagDps, float dtSeconds) {
-  static float moveEntryThresholdG = 0.05f;
-  static float moveExitThresholdG = 0.025f;
-  static float rotationEntryGyroDps = 8.0f;
-  static float rotationExitGyroDps = 5.0f;
+  static float moveEntryThresholdG = 0.008f;
+  static float moveExitThresholdG = 0.004f;
+  static float rotationEntryGyroDps = 4.0f;
+  static float rotationExitGyroDps = 2.5f;
   static float settleElapsedSeconds = 0.0f;
 
   float residualMagG = sqrtf(residualAxG * residualAxG + residualAyG * residualAyG);
@@ -201,6 +210,27 @@ MotionState getMotionState() {
   return g_motionState;
 }
 
+// ------------------------------------------------------------------
+// Orientation assist support
+//
+// Relative orientation is measured from a captured reference frame.
+// This gives us the IMU-mouse style "tilt assist" cursor behavior
+// without replacing the underlying dead-reckoning engine.
+// ------------------------------------------------------------------
+
+void captureOrientationReference()
+{
+    referenceRollRad = rollRad;
+    referencePitchRad = pitchRad;
+}
+
+void getOrientationEstimate(float& rollRadOut,
+                            float& pitchRadOut)
+{
+    rollRadOut = rollRad;
+    pitchRadOut = pitchRad;
+}
+
 void updateOrientation(int16_t accelX, int16_t accelY, int16_t accelZ,
                         int16_t gyroX, int16_t gyroY,
                         float dtSeconds) {
@@ -256,7 +286,7 @@ void fuseSensorData(int16_t accelX, int16_t accelY,
   gxDps -= g_sensorCalibration.gyroBiasXDps;
   gyDps -= g_sensorCalibration.gyroBiasYDps;
 
-  // Rotated gravity/up-reference vector from current roll/pitch
+  // Gravity/up-reference vector from current roll/pitch
   // (ST DT0106 Figure 1 rotation construction). Only X/Y needed here --
   // Z (lift) is reserved for later four-corner acoustic work.
   float gx = -sinf(pitchRad);
@@ -316,7 +346,7 @@ void fuseSensorData(int16_t accelX, int16_t accelY,
   // Keep a gentle decay when the residual falls back below the valid motion
   // band so that tiny noise does not keep the integrator alive after the
   // physical movement has stopped.
-  if ((fabsf(filteredResidualAxG) < 0.006f) && (fabsf(filteredResidualAyG) < 0.006f)) {
+  if ((fabsf(filteredResidualAxG) < 0.003f) && (fabsf(filteredResidualAyG) < 0.003f)) {
     velX *= 0.25f;
     velY *= 0.25f;
   }
@@ -336,8 +366,56 @@ void fuseSensorData(int16_t accelX, int16_t accelY,
 
   // Per-cycle position delta (meters moved this cycle = velocity * dt),
   // scaled to HID motion units.
-  outMotion.dx = velX * dtSeconds * OUTPUT_SCALE;
-  outMotion.dy = velY * dtSeconds * OUTPUT_SCALE;
+  // ------------------------------------------------------------------
+// Base inertial contribution
+// ------------------------------------------------------------------
+
+outMotion.velocityDx =
+    velX * dtSeconds * OUTPUT_SCALE;
+
+outMotion.velocityDy =
+    velY *
+    dtSeconds *
+    OUTPUT_SCALE *
+    AXIS_Y_HID_SIGN;
+
+// ------------------------------------------------------------------
+// Orientation assist contribution
+// ------------------------------------------------------------------
+
+float relativeRoll =
+    rollRad - referenceRollRad;
+
+float relativePitch =
+    pitchRad - referencePitchRad;
+
+outMotion.orientationDx =
+    relativeRoll * ORIENTATION_GAIN_X;
+
+outMotion.orientationDy =
+    relativePitch *
+    ORIENTATION_GAIN_Y *
+    AXIS_Y_HID_SIGN;
+
+// Do not allow orientation assist while classified as still.
+
+if (g_motionState == MotionState::Still)
+{
+    outMotion.orientationDx = 0.0f;
+    outMotion.orientationDy = 0.0f;
+}
+
+// ------------------------------------------------------------------
+// Final blended output
+// ------------------------------------------------------------------
+
+outMotion.dx =
+    outMotion.velocityDx +
+    outMotion.orientationDx;
+
+outMotion.dy =
+    outMotion.velocityDy +
+    outMotion.orientationDy;
   // height / surfaceTilt / vibrationStrength intentionally left
   // untouched here -- reserved for future four-corner acoustic tilt
   // and lift data, out of scope for this single-pair stillness stage.
@@ -347,9 +425,13 @@ void resetFusionState() {
   velX = 0.0f;
   velY = 0.0f;
   stillnessCounter = 0;
-  // rollRad/pitchRad intentionally NOT reset here -- tilt is a real
-  // physical property that persists through a stop; only translational
-  // velocity resets.
+
+  // Re-zero orientation assist reference whenever
+  // a formal fusion reset occurs.
+
+  captureOrientationReference();
+
+  // rollRad/pitchRad intentionally NOT reset here...
 }
 
 void getFusionDebugState(float& outResidualAxG, float& outResidualAyG,

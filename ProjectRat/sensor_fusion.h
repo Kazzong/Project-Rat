@@ -11,11 +11,22 @@ enum class MotionState : uint8_t {
 };
 
 struct FusedMotion {
+  // Final blended HID motion output
   float dx;
   float dy;
-  float height;              // reserved: future four-corner acoustic lift data
-  float surfaceTilt;         // reserved: future four-corner acoustic tilt data
-  float vibrationStrength;   // reserved: future four-corner acoustic data
+
+  // Individual contributors for debugging/tuning
+  float velocityDx;
+  float velocityDy;
+
+  float orientationDx;
+  float orientationDy;
+
+  // Future acoustic fields
+  float height;
+  float surfaceTilt;
+  float vibrationStrength;
+
   bool atRest;
 };
 
@@ -80,6 +91,19 @@ void fuseSensorData(int16_t accelX, int16_t accelY,
                     float dtSeconds,
                     FusedMotion& outMotion);
 
+// ------------------------------------------------------------------
+// Orientation assist support
+//
+// Experimental cursor-assist layer.
+//
+// Stores a neutral orientation reference and allows
+// roll/pitch to contribute a small cursor-motion assist.
+// ------------------------------------------------------------------
+
+void captureOrientationReference();
+
+void getOrientationEstimate(float& rollRadOut,
+                            float& pitchRadOut);
 // Zeroes the internal velocity integrator only (NOT orientation).
 // Call exactly once, at the moment the acoustic stillness signal
 // transitions from "moving" to "stopped" — this is the Zero-Velocity-
